@@ -1,0 +1,89 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: agent-postgres
+    environment:
+      POSTGRES_USER: agent_user
+      POSTGRES_PASSWORD: agent_password
+      POSTGRES_DB: agent_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agent_user -d agent_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: agent-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  python-agent:
+    build:
+      context: ../python-agent
+      dockerfile: ../../docker/dockerfiles/python-agent.Dockerfile
+    container_name: python-agent
+    ports:
+      - "50051:50051"
+      - "8000:8000"
+    environment:
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
+      - POSTGRES_USER=agent_user
+      - POSTGRES_PASSWORD=agent_password
+      - POSTGRES_DB=agent_db
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./logs:/app/logs
+
+  java-spring:
+    build:
+      context: ../java-spring
+      dockerfile: ../../docker/dockerfiles/java-spring.Dockerfile
+    container_name: java-spring
+    ports:
+      - "8080:8080"
+      - "9090:9090"
+    environment:
+      - GOOGLE_API_KEY=${GEMINI_API_KEY}
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/agent_db
+      - SPRING_DATASOURCE_USERNAME=agent_user
+      - SPRING_DATASOURCE_PASSWORD=agent_password
+      - SPRING_DATA_REDIS_HOST=redis
+      - GRPC_CLIENT_AGENT_ADDRESS=static://python-agent:50051
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      python-agent:
+        condition: service_started
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  default:
+    name: agent-network
